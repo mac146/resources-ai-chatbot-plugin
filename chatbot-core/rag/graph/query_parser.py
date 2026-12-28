@@ -49,6 +49,51 @@ PERSON_SUBJECT_FILLERS = frozenset(
     }
 )
 MAX_PERSON_SUBJECT_FILLERS = 3
+# A single-plugin question is a dependency question only when the thing asked
+# about is plugins, as in "Which plugins does Blue Ocean need?", and not
+# something else, as in "What Java version does Blue Ocean need?".
+QUESTION_WORDS = frozenset({"what", "which", "who", "how"})
+# Skipped between a question word and the plugin, as in "What are the
+# plugins that Blue Ocean depends on?".
+QUESTION_FILLERS = frozenset(
+    {
+        "does", "do", "did", "will", "would", "can", "could", "should", "is",
+        "are", "the", "a", "an", "that", "it",
+    }
+)
+# Allowed between a question word and the plugin.
+DEPENDENCY_NOUNS = frozenset(
+    {
+        "plugin", "plugins", "dependency", "dependencies", "ones", "other",
+        "else", "exactly", "many", "installed", "of", "my", "all", "latest",
+        "current",
+    }
+)
+# Allowed after the relation, up to the end of the clause, as in
+# "What does Blue Ocean need to work?".
+DEPENDENCY_OBJECTS = frozenset(
+    {
+        "any", "anything", "else", "other", "plugin", "plugins", "dependencies",
+        "at", "all", "to", "be", "work", "run", "function", "properly", "first",
+        "installed", "in", "order", "minimum", "from", "what", "which", "today",
+        "now", "currently",
+    }
+)
+# Allowed right before the relation when the plugin comes after it, as in
+# "Which plugins depend on Git?" but not "Which jobs depend on Git?".
+DEPENDENT_SUBJECTS = frozenset(
+    {
+        "plugin", "plugins", "what", "which", "who", "that", "ones", "else",
+        "also", "all", "really", "actually", "still", "directly", "indirectly",
+        "transitively", "optionally",
+    }
+)
+# Allowed after the plugin when it comes after the relation.
+DEPENDENCY_TARGET_WORDS = frozenset(
+    {"plugin", "too", "also", "directly", "indirectly", "transitively", "optionally"}
+)
+CLAUSE_END_PATTERN = re.compile(r"[?!.,;:]")
+CLAUSE_END_WORDS = frozenset({"and", "but", "because"})
 
 
 @dataclass(frozen=True)
@@ -277,6 +322,94 @@ def detect_graph_relation_types(query: str) -> tuple[str, ...] | None:
     return _relation_types(query, relation) if relation else None
 
 
+def _clause_words_after(query: str, tokens: tuple[QueryToken, ...], offset: int) -> list[str]:
+    """
+    Collect the words after an offset up to the end of their clause.
+
+    Args:
+        query: Raw user query.
+        tokens: Query tokens.
+        offset: Raw-query offset to start from.
+
+    Returns:
+        Token texts until punctuation or a clause word such as "and".
+    """
+    words = []
+    previous_end = offset
+    for token in tokens:
+        if token.start < offset:
+            continue
+        if CLAUSE_END_PATTERN.search(query[previous_end:token.start]):
+            break
+        if token.text in CLAUSE_END_WORDS:
+            break
+        words.append(token.text)
+        previous_end = token.end
+        if CLAUSE_END_PATTERN.search(query[token.start:token.end]):
+            break
+    return words
+
+
+def _asks_for_dependencies(
+    query: str,
+    relation: RelationMention,
+    source: ResolvedQueryEntity,
+) -> bool:
+    """
+    Check whether a plugin-first query asks which plugins it depends on.
+
+    Args:
+        query: Raw user query.
+        relation: Detected relation mention after the plugin.
+        source: The plugin before the relation.
+
+    Returns:
+        ``False`` when the question asks about something other than plugins,
+        before the plugin ("What Java version does Git need?") or after the
+        relation ("Does Git need a restart?").
+    """
+    tokens = _tokens(query)
+    before = [token for token in tokens if token.end <= source.start]
+    question_indexes = [
+        index for index, token in enumerate(before) if token.text in QUESTION_WORDS
+    ]
+    if question_indexes:
+        asked = before[question_indexes[-1] + 1 :]
+        if any(
+            token.text not in QUESTION_FILLERS and token.text not in DEPENDENCY_NOUNS
+            for token in asked
+        ):
+            return False
+    objects = _clause_words_after(query, tokens, relation.end)
+    return all(word in DEPENDENCY_OBJECTS for word in objects)
+
+
+def _asks_for_dependents(
+    query: str,
+    relation: RelationMention,
+    target: ResolvedQueryEntity,
+) -> bool:
+    """
+    Check whether a plugin-last query asks which plugins depend on it.
+
+    Args:
+        query: Raw user query.
+        relation: Detected relation mention before the plugin.
+        target: The plugin after the relation.
+
+    Returns:
+        ``False`` when something other than plugins is the subject, as in
+        "Why does my pipeline need Git?", or more follows the plugin, as in
+        "Which plugins need Git version 5?".
+    """
+    tokens = _tokens(query)
+    before = [token for token in tokens if token.end <= relation.start]
+    if before and before[-1].text not in DEPENDENT_SUBJECTS:
+        return False
+    following = _clause_words_after(query, tokens, target.end)
+    return all(word in DEPENDENCY_TARGET_WORDS for word in following)
+
+
 def _build_plan(
     query: str,
     relation: RelationMention,
@@ -303,12 +436,16 @@ def _build_plan(
         direction = "pairwise"
         source, target = before[0].entity, after[0].entity
     elif before:
-        if relation.family == "conflict":
+        if relation.family == "conflict" or not _asks_for_dependencies(
+            query, relation, before[0]
+        ):
             return None
         direction = "outgoing"
         source, target = before[0].entity, None
     elif after:
-        if relation.family == "conflict":
+        if relation.family == "conflict" or not _asks_for_dependents(
+            query, relation, after[0]
+        ):
             return None
         direction = "incoming"
         source, target = (None, after[0].entity)

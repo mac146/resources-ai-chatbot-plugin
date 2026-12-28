@@ -205,6 +205,48 @@ def test_parse_graph_query_keeps_positive_dependency_query():
     assert plan.target_entity.entity_id == "git"
 
 
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Does the Git plugin need a restart after installation?",
+        "What Java version does Blue Ocean require?",
+        "How much memory does Blue Ocean need?",
+        "Does Blue Ocean require a service account?",
+        "Why does my pipeline need the Git plugin?",
+        "Which jobs depend on the Git plugin?",
+        "Which plugins depend on Git version 5?",
+    ],
+)
+def test_parse_graph_query_abstains_when_one_plugin_needs_something_else(query):
+    """Verify a single-plugin question about something other than plugins abstains."""
+    assert parse_graph_query(query, PLUGIN_LOOKUP) is None
+
+
+@pytest.mark.parametrize(
+    ("query", "direction", "source", "target"),
+    [
+        ("What other plugins does Blue Ocean need?", "outgoing", "blueocean", None),
+        ("Which plugins does Blue Ocean need to work?", "outgoing", "blueocean", None),
+        ("Can you tell me what Blue Ocean depends on?", "outgoing", "blueocean", None),
+        ("I need to know what Blue Ocean depends on", "outgoing", "blueocean", None),
+        ("Blue Ocean depends on which plugins?", "outgoing", "blueocean", None),
+        ("What does Blue Ocean optionally depend on?", "outgoing", "blueocean", None),
+        ("Who depends on the Git plugin?", "incoming", None, "git"),
+        ("Which installed plugins depend on Git?", "incoming", None, "git"),
+        ("How many plugins depend on the Git plugin?", "incoming", None, "git"),
+    ],
+)
+def test_parse_graph_query_keeps_single_plugin_dependency_wording(
+    query, direction, source, target
+):
+    """Verify single-plugin dependency questions still parse with their roles."""
+    plan = parse_graph_query(query, PLUGIN_LOOKUP)
+
+    assert plan.direction == direction
+    assert (plan.source_entity.entity_id if plan.source_entity else None) == source
+    assert (plan.target_entity.entity_id if plan.target_entity else None) == target
+
+
 def test_resolve_query_entities_preserves_multiple_plugin_spans():
     """Verify all known plugins are resolved with positions in the raw query."""
     query = "Can CloverPHP be installed with Clover?"
