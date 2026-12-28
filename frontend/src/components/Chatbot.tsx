@@ -46,6 +46,8 @@ import {
 } from "../utils/buildFailureAnalysis";
 
 const BUILD_ANALYSIS_ACTION_DELAY_MS = 2000;
+// Sent when the user attaches files without typing a message.
+const ATTACHED_FILES_MESSAGE = "Please analyze the attached file(s).";
 
 /**
  * Chatbot is the core component responsible for managing the chatbot display.
@@ -399,7 +401,8 @@ export const Chatbot = () => {
           }`
         : "";
     const requestMessage = `${
-      messageWithoutLog || ANALYZE_BUILD_MESSAGE
+      messageWithoutLog ||
+      (logContext ? ANALYZE_BUILD_MESSAGE : ATTACHED_FILES_MESSAGE)
     }${buildDescription}`;
 
     const fileAttachments = attachedFiles.map(fileToAttachment);
@@ -452,7 +455,7 @@ export const Chatbot = () => {
         filesToSend.length > 0
           ? await fetchChatbotReplyWithFiles(
               currentSessionId,
-              requestMessage || "Please analyze the attached file(s).",
+              requestMessage,
               filesToSend,
               controller.signal,
               ...(selectedProviderId === "local" ? [] : [selectedProviderId]),

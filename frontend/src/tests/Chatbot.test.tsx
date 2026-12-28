@@ -344,6 +344,41 @@ describe("Chatbot component", () => {
     },
   );
 
+  it("sends the attached-files message when only a file is sent", async () => {
+    sessionStorage.setItem(
+      "chatbot-sessions",
+      JSON.stringify([
+        {
+          id: "session-1",
+          messages: [],
+          createdAt: "2024-01-01",
+          isLoading: false,
+          loadingStatus: null,
+        },
+      ]),
+    );
+    sessionStorage.setItem("chatbot-last-session-id", "session-1");
+
+    render(<Chatbot />);
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: getChatbotText("toggleButtonLabel"),
+      }),
+    );
+    fireEvent.click(screen.getByText("Attach File"));
+
+    await act(async () => {
+      fireEvent.click(screen.getByText("Send Message"));
+    });
+
+    expect(chatbotApi.fetchChatbotReplyWithFiles).toHaveBeenCalledWith(
+      "session-1",
+      "Please analyze the attached file(s).",
+      expect.any(Array),
+      expect.anything(),
+    );
+  });
+
   it("does not send deleted build logs from pending context", async () => {
     jest.useFakeTimers();
     sessionStorage.setItem(
@@ -407,6 +442,71 @@ describe("Chatbot component", () => {
       ),
     );
     expect(chatbotApi.fetchChatbotReplyWithFiles).not.toHaveBeenCalled();
+  });
+
+  it("sends the build-failure prompt with only the log", async () => {
+    jest.useFakeTimers();
+    sessionStorage.setItem(
+      "chatbot-sessions",
+      JSON.stringify([
+        {
+          id: "session-1",
+          messages: [],
+          createdAt: "2024-01-01",
+          isLoading: false,
+          loadingStatus: null,
+        },
+      ]),
+    );
+    sessionStorage.setItem("chatbot-last-session-id", "session-1");
+    (contextObserver.useContextObserver as jest.Mock).mockReturnValue({
+      buildFailed: true,
+      buildContext: {
+        buildNumber: 42,
+        displayName: "example #42",
+      },
+      showToast: false,
+      setShowToast: jest.fn(),
+    });
+    const consoleOutput = document.createElement("pre");
+    consoleOutput.className = "console-output";
+    consoleOutput.textContent = "raw Jenkins failure log";
+    document.body.appendChild(consoleOutput);
+
+    render(<Chatbot />);
+    fireEvent.click(
+      screen.getByRole("button", { name: getChatbotText("toggleButtonLabel") }),
+    );
+    await act(async () => {
+      jest.advanceTimersByTime(2000);
+    });
+    jest.useRealTimers();
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: getChatbotText("analyzeCurrentBuild"),
+      }),
+    );
+
+    const input = await screen.findByRole("textbox", { name: "chat-input" });
+    await waitFor(() =>
+      expect(input).toHaveValue(
+        "Analyze this Jenkins Build Failure.\n\nsanitized build log",
+      ),
+    );
+
+    fireEvent.change(input, {
+      target: { value: "sanitized build log" },
+    });
+    fireEvent.click(screen.getByText("Send Message"));
+
+    await waitFor(() =>
+      expect(chatbotApi.fetchChatbotReplyWithFiles).toHaveBeenCalledWith(
+        "session-1",
+        "Analyze this Jenkins Build Failure.",
+        [expect.objectContaining({ name: "jenkins-build.log" })],
+        expect.anything(),
+      ),
+    );
   });
 
   describe("when the page was reloaded during a reply", () => {
