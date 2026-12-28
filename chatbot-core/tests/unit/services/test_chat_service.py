@@ -344,7 +344,7 @@ def test_retrieve_context_with_missing_code(mock_get_relevant_documents, caplog)
     assert "[MISSING_CODE]" in result
     expected_text = "Snippet 1: print('Only one snippet'), Snippet 2: [MISSING_CODE]"
     assert result == expected_context_for_all_sources(expected_text)
-    assert "More placeholders than code blocks in chunk with ID doc-111" in caplog.text
+    assert "No code block for placeholder 1 in chunk with ID doc-111" in caplog.text
 
 
 def test_retrieve_context_appends_graph_context(

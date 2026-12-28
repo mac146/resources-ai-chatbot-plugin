@@ -224,9 +224,7 @@ def extract_chunks_content(chunks: List[Dict], logger) -> str:
             logger.warning("Id of retrieved context not found. Skipping element.")
             continue
         if text:
-            code_iter = iter(item.get("code_blocks", []))
-            replace = make_placeholder_replacer(code_iter, item_id, logger)
-            text = re.sub(CODE_BLOCK_PLACEHOLDER_PATTERN, replace, text)
+            text = restore_code_blocks(text, item.get("code_blocks", []), item_id, logger)
 
             context_texts.append(text)
         else:
@@ -312,25 +310,34 @@ def filter_retrieved_data(
             filtered_scores.append(score)
     return filtered_chunks, filtered_scores
 
-def make_placeholder_replacer(code_iter, item_id, logger):
+def restore_code_blocks(text: str, code_blocks: List[str], item_id: str, logger) -> str:
     """
-    Returns a function to replace code block placeholders in retrieved text
-    with actual code snippets from the original document.
+    Replace each code placeholder in a chunk with the code block it refers to.
+
+    The chunkers store a chunk's code blocks sorted by placeholder number, and
+    the numbers do not always follow the order of the text: the Discourse
+    chunker numbers fenced blocks before inline code. Blocks are therefore
+    matched to placeholders by number, not by position.
 
     Args:
-        code_iter (iterator): Iterator over code snippets.
-        item_id (str): The ID of the document chunk (used for logging).
+        text (str): Chunk text with [[CODE_BLOCK_n]] / [[CODE_SNIPPET_n]] placeholders.
+        code_blocks (List[str]): The chunk's code blocks, sorted by placeholder number.
+        item_id (str): The ID of the chunk (used for logging).
 
     Returns:
-        Callable[[re.Match], str]: A function to replace placeholders.
+        str: The text with the placeholders replaced.
     """
-    def replace(_match):
-        try:
-            return next(code_iter)
-        except StopIteration:
-            logger.warning("More placeholders than code blocks in chunk with ID %s", item_id)
-            return "[MISSING_CODE]"
-    return replace
+    numbers = sorted({int(number) for number in re.findall(CODE_BLOCK_PLACEHOLDER_PATTERN, text)})
+    blocks_by_number = dict(zip(numbers, code_blocks))
+
+    def replace(match):
+        number = int(match.group(1))
+        if number in blocks_by_number:
+            return blocks_by_number[number]
+        logger.warning("No code block for placeholder %d in chunk with ID %s", number, item_id)
+        return "[MISSING_CODE]"
+
+    return re.sub(CODE_BLOCK_PLACEHOLDER_PATTERN, replace, text)
 
 def retrieve_documents(query: str, keywords: str, logger, source_name: str, embedding_model):
     """

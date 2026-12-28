@@ -28,7 +28,7 @@ from api.tools.sanitizer import sanitize_logs
 from api.tools.tools import TOOL_REGISTRY
 from api.tools.utils import (
     get_default_tools_call,
-    make_placeholder_replacer,
+    restore_code_blocks,
     validate_tool_calls,
 )
 try:
@@ -49,7 +49,6 @@ MAX_LOG_SEARCH_QUERY_CHARS = 500
 # The "Analyze Build Failure" action attaches its log excerpt under this name
 # (see frontend/src/components/Chatbot.tsx).
 BUILD_LOG_FILENAME = "jenkins-build.log"
-CODE_BLOCK_PLACEHOLDER_PATTERN = r"\[\[(?:CODE_BLOCK|CODE_SNIPPET)_(\d+)\]\]"
 SOURCE_TOP_K_CONFIG_KEYS = {
     "plugins": "top_k_plugins",
     "docs": "top_k_docs",
@@ -490,9 +489,7 @@ def retrieve_context(user_input: str) -> str:
                 )
                 continue
 
-            code_iter = iter(item.get("code_blocks", []))
-            replace = make_placeholder_replacer(code_iter, item_id, logger)
-            text = re.sub(CODE_BLOCK_PLACEHOLDER_PATTERN, replace, text)
+            text = restore_code_blocks(text, item.get("code_blocks", []), item_id, logger)
             context_texts.append(f"[Source: {source_name}]\n{text}")
 
     if build_graph_runtime_context is None:

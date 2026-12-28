@@ -7,7 +7,7 @@ import pytest
 
 from api.tools.tools import TOOL_REGISTRY
 from api.tools.utils import (
-    make_placeholder_replacer,
+    restore_code_blocks,
     filter_retrieved_data,
     get_default_tools_call,
     validate_tool_calls,
@@ -17,38 +17,57 @@ from api.tools.utils import (
     retrieve_documents,
     is_valid_plugin,
 )
+from data.chunking.chunking_utils import assign_code_blocks_to_chunks
+from data.chunking.extract_chunk_discourse import (
+    CODE_BLOCK_PLACEHOLDER_PATTERN,
+    extract_code_blocks,
+)
 
 
-class TestMakePlaceholderReplacer:
-    """Tests for the code block placeholder replacer factory."""
+class TestRestoreCodeBlocks:
+    """Tests for putting a chunk's code blocks back into its text."""
 
-    def test_returns_code_blocks_in_order(self):
-        """Test that each call returns the next code block."""
+    def test_restores_discourse_chunk_with_inline_code_before_code_block(self):
+        """Test a round trip through the Discourse chunker, which numbers code blocks first."""
+        post = (
+            "I run `kubectl` on the node:\n"
+            "```\npipeline { agent any }\n```\n"
+            "It hangs after `sh` starts."
+        )
+        code_blocks, chunk_text = extract_code_blocks(post)
+        chunks = assign_code_blocks_to_chunks(
+            [chunk_text], code_blocks, CODE_BLOCK_PLACEHOLDER_PATTERN, MagicMock()
+        )
+        assert len(chunks) == 1
+        chunk = chunks[0]
+
+        result = restore_code_blocks(
+            chunk["chunk_text"], chunk["code_blocks"], "chunk-1", MagicMock()
+        )
+
+        assert result == (
+            "I run kubectl on the node:\n"
+            "pipeline { agent any }\n"
+            "It hangs after sh starts."
+        )
+
+    def test_leaves_text_without_placeholders_unchanged(self):
+        """Test that text without placeholders is returned as it is."""
         logger = MagicMock()
-        replace = make_placeholder_replacer(iter(["a", "b"]), "chunk-1", logger)
 
-        assert replace(None) == "a"
-        assert replace(None) == "b"
+        assert restore_code_blocks("plain text", [], "chunk-1", logger) == "plain text"
         logger.warning.assert_not_called()
 
-    def test_returns_missing_code_when_exhausted(self):
-        """Test that a call after the last code block returns the fallback."""
+    def test_uses_missing_code_for_placeholder_without_block(self):
+        """Test that a placeholder without a block gets [MISSING_CODE] and the rest still match."""
         logger = MagicMock()
-        replace = make_placeholder_replacer(iter(["a", "b"]), "chunk-1", logger)
-        replace(None)
-        replace(None)
+        text = "see [[CODE_SNIPPET_1]] then [[CODE_BLOCK_0]] and [[CODE_BLOCK_99]]"
 
-        assert replace(None) == "[MISSING_CODE]"
+        result = restore_code_blocks(text, ["pipeline {}", "kubectl"], "chunk-1", logger)
 
-    def test_logs_warning_when_exhausted(self):
-        """Test that running out of code blocks logs a warning with the item id."""
-        logger = MagicMock()
-        replace = make_placeholder_replacer(iter([]), "chunk-1", logger)
-
-        replace(None)
-
+        assert result == "see kubectl then pipeline {} and [MISSING_CODE]"
         logger.warning.assert_called_once_with(
-            "More placeholders than code blocks in chunk with ID %s", "chunk-1"
+            "No code block for placeholder %d in chunk with ID %s", 99, "chunk-1"
         )
 
 
@@ -269,6 +288,18 @@ class TestExtractChunksContent:
         result = extract_chunks_content([chunk], MagicMock())
 
         assert result == "Build with mvn package and run java -jar jenkins.war"
+
+    def test_replaces_placeholders_by_number(self):
+        """Test that a snippet numbered after a code block is not swapped with it."""
+        chunk = {
+            "id": "chunk-1",
+            "chunk_text": "Install [[CODE_SNIPPET_1]] with [[CODE_BLOCK_0]]",
+            "code_blocks": ["mvn install", "git"],
+        }
+
+        result = extract_chunks_content([chunk], MagicMock())
+
+        assert result == "Install git with mvn install"
 
     def test_joins_chunks_with_blank_line(self):
         """Test that chunk texts are separated by a blank line."""
